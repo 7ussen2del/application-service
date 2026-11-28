@@ -84,6 +84,7 @@ export async function createHarness(database, overrides = {}) {
       audience: "infraops",
     },
     buildServiceToken: "test-only-service-token-not-a-production-secret",
+    deployServiceToken: "test-only-deploy-token-not-a-production-secret",
     buildRateLimit: 100,
     buildRateWindowSeconds: 60,
     corsOrigins: ["http://localhost:5173"],

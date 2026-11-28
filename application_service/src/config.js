@@ -16,6 +16,7 @@ const environmentSchema = z.object({
   JWT_PUBLIC_KEY: z.string().optional(),
   JWT_PUBLIC_KEY_FILE: z.string().optional(),
   BUILD_SERVICE_TOKEN: z.string().min(32),
+  DEPLOY_SERVICE_TOKEN: z.string().min(32),
   BUILD_QUEUE: z
     .string()
     .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/)
@@ -75,6 +76,7 @@ export async function loadConfig(environment = process.env) {
     redisUrl: env.REDIS_URL,
     jwt: { publicKey, issuer: env.JWT_ISSUER, audience: env.JWT_AUDIENCE },
     buildServiceToken: env.BUILD_SERVICE_TOKEN,
+    deployServiceToken: env.DEPLOY_SERVICE_TOKEN,
     buildQueue: env.BUILD_QUEUE,
     celeryKeyPrefix: env.CELERY_KEY_PREFIX,
     publishTimeoutMs: env.BUILD_PUBLISH_TIMEOUT_MS,

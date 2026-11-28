@@ -52,7 +52,7 @@ services:
     environment:
       PORT: 3000
       DATABASE_URL: postgresql://${POSTGRES_USER:-application_service}:${POSTGRES_PASSWORD}@application-db:5432/${POSTGRES_DB:-application_service}
-      REDIS_URL: redis://broker:6379/0
+      REDIS_URL: ${COMPOSE_REDIS_URL:-redis://broker:6379/0}
       JWT_PUBLIC_KEY_FILE: /run/secrets/auth-public.pem
     secrets:
       - source: auth-public-key

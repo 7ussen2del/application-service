@@ -64,8 +64,8 @@ const optionalText = (schema) =>
 
 const applicationFields = {
   name: text(100).regex(
-    /^[A-Za-z0-9_-]{3,100}$/,
-    "Use 3-100 letters, digits, hyphens, or underscores.",
+    /^[a-z0-9-]{3,100}$/,
+    "Use 3-100 lowercase letters, digits, or hyphens.",
   ),
   repository,
   branch,
@@ -95,6 +95,47 @@ export const updateApplicationSchema = z
     (value) => Object.keys(value).length > 0,
     "Supply at least one field to update.",
   );
+
+const envVarValue = text(4096);
+const envVarsRecord = z.record(
+  z
+    .string()
+    .max(128)
+    .regex(/^[A-Za-z_][A-Za-z0-9_]*$/)
+    .refine(
+      (key) =>
+        !["PORT", "PATH", "HOME", "HOSTNAME"].includes(key) &&
+        !key.startsWith("KUBERNETES_"),
+      "This environment variable name is reserved.",
+    ),
+  envVarValue,
+);
+
+export const envVarsSchema = z.strictObject({
+  vars: z
+    .unknown()
+    .transform((input, context) => {
+      const record = envVarsRecord.safeParse(input);
+      if (!record.success) {
+        context.issues.push(...record.error.issues);
+        return z.NEVER;
+      }
+      if (!Object.hasOwn(input, "__proto__")) return record.data;
+
+      // Zod omits this valid key; preserve it as a validated own data property.
+      const value = envVarValue.safeParse(input.__proto__);
+      if (!value.success) {
+        for (const issue of value.error.issues)
+          context.issues.push({ ...issue, path: ["__proto__"] });
+        return z.NEVER;
+      }
+      return { ...record.data, ["__proto__"]: value.data };
+    })
+    .refine(
+      (vars) => Object.keys(vars).length <= 100,
+      "Use no more than 100 environment variables.",
+    ),
+});
 
 export const applicationIdSchema = z
   .string()

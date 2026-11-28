@@ -65,7 +65,7 @@ export function createServiceAuthentication(token) {
       throw new HttpError(
         401,
         "invalid_service_token",
-        "A valid Build Service token is required.",
+        "A valid service token is required.",
       );
     }
     next();

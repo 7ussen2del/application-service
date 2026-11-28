@@ -10,7 +10,7 @@ This per-service contract takes precedence over the older system overview where 
 
 Requirements: Node.js **22.13+** (Docker uses Node 24), PostgreSQL, Redis, and the Auth Service's **PEM/SPKI public key**. Python is only needed for the optional Celery compatibility test, not to run this service.
 
-Run commands from `application_service/`. Configure `.env` using the variables in `.env.example`; set the public-key path, agreed issuer/audience, database/broker URLs, and a random `BUILD_SERVICE_TOKEN` of at least 32 characters. Never put the Auth Service's private key here.
+Run commands from `application_service/`. Configure `.env` using `.env.example`; set the public-key path, agreed issuer/audience, and database/broker URLs. Generate separate random `BUILD_SERVICE_TOKEN` and `DEPLOY_SERVICE_TOKEN` values of at least 32 characters each. Set `APP_SERVICE_TOKEN` in Build and Deploy to their corresponding token. Never put the Auth Service's private key here.
 
 ```sh
 npm ci
@@ -45,9 +45,9 @@ Use an isolated Python environment. An alternative interpreter can be passed wit
 | Build Service | Same Redis broker URL/database and `CELERY_KEY_PREFIX`, logical queue `build`, task `builds.start_build`, one positional JSON snapshot |
 | Build Service callback | `POST /internal/builds/{request_id}/result/`, with `Authorization: Bearer <BUILD_SERVICE_TOKEN>`; optional `/started/` notification |
 | Frontend | Gateway routes `/applications/` to this service; user JWT bearer header; list responses have `count`, `next`, `previous`, `results` |
-| Deployment Service | No direct coupling is added here. Build Service remains responsible for its deployment handoff. `READY` here means an image was built, not deployed. |
+| Deployment Service | `GET /internal/applications/{id}/env/` with `Authorization: Bearer <DEPLOY_SERVICE_TOKEN>` returns `{application_id, owner_id, vars}`. Build Service remains responsible for the deployment handoff. `READY` here means an image was built, not deployed. |
 
-In the supplied Compose network (`infraops`), the broker is `redis://broker:6379/0` and this service is `http://application-service:3000`. Other Compose projects can join that network as an external network. Outside Compose, use the actual reachable hostnames. Never use `localhost` to address another container.
+In the supplied Compose network (`infraops`), the default broker is `redis://broker:6379/0` and this service is `http://application-service:3000`. Other Compose projects can join that network as an external network. Set `COMPOSE_REDIS_URL` if App should connect to a different shared broker. Build's `CELERY_BROKER_URL` must point to the same Redis instance and database index. Outside Compose, use the actual reachable hostnames. Never use `localhost` to address another container. Do not route `/internal/*` through the public gateway.
 
 The Django Auth Service should configure SimpleJWT's `ALGORITHM="RS256"`, `ISSUER`, `AUDIENCE`, and `USER_ID_CLAIM="user_id"` consistently. Both numeric and decimal-string positive `user_id` claims are accepted, up to PostgreSQL INTEGER's maximum (2147483647). Refresh tokens are rejected even if correctly signed. Public-key rotation currently requires replacing configuration and restarting the API; there is no Auth Service call or JWKS fetch on requests.
 
@@ -78,13 +78,14 @@ The publisher targets Celery task protocol v2 and Kombu's standard Redis transpo
 - Application and build-history lists use `?limit=20&offset=0`; `limit` is bounded to 100. Pagination links are service-relative so the gateway can supply the external origin/prefix.
 - API errors have `{"error":{"code":"validation_error","message":"Check the supplied fields.","fields":{"port":["..."]},"request_id":"..."}}`. `fields` is present for field validation. `X-Request-Id` matches the error's correlation ID. Publish errors also include `build_request_id` and `delivery_uncertain`.
 - `POST /applications/{id}/build/` takes no body or `{}`. Branch overrides are deliberately not supported in v1; update configuration before requesting a new build.
+- `GET /applications/{id}/env/` returns `{ "vars": { "KEY": "value" } }` for the JWT-authenticated owner. `PUT` at the same path replaces the whole set; send `{ "vars": {} }` to clear it. Values are returned as stored and are not included in build messages.
 - Optional blank strings are normalized to `null`. Nonempty `run_command` strings are kept verbatim, including whitespace. JSON request bodies are limited to 32 KB.
 - Build throttling defaults to 10 attempts per user per 60 seconds and is shared across API instances through PostgreSQL. Rejected attempts count too. `429` includes `Retry-After`.
 - Deleting an application removes only this service's metadata/history. It **does not cancel a queued build or remove deployed workloads**. Subsequent callbacks for a deleted reference return `404`; consumers must treat that as an obsolete reference, not recreate it.
 
 This README documents **only the Application Service**: how it receives a user's request, stores application metadata, enforces ownership, and hands off a build request to the Build Service via Celery/Redis, up to and including how it interprets the build result that comes back.
 
-> **Scope boundary:** This document stops at the Application Service ↔ Build Service contract. It does not describe how the Build Service builds images, how Jenkins pipelines work, or how the Deployment Service deploys to Kubernetes.
+> **Scope boundary:** This document covers the Application Service's Build and Deploy interfaces. It does not describe how the Build Service builds images, how Jenkins pipelines work, or how the Deployment Service deploys to Kubernetes.
 
 ---
 
@@ -412,7 +413,7 @@ Optional Build Service notification, authenticated with the service token. Body:
 
 | Field | Rules |
 |---|---|
-| **name** | Required; 3–100 chars; letters, digits, `-`, `_`; unique **per `owner_id`** (not globally — two different users may both call an app `mates`) |
+| **name** | Required; 3–100 lowercase letters, digits, or hyphens; unique **per `owner_id`** (not globally — two different users may both call an app `mates`) |
 | **repository** | Required; literal `https://...` repository URL, maximum 500 characters, no embedded credentials, query parameters, fragments, backslashes, or whitespace. Private-repository credentials are out of scope. Build Service must still enforce safe clone/network policy; URL validation is not an SSRF sandbox. |
 | **branch** | Optional, defaults to `main`; must match a valid Git ref pattern (no whitespace, no `..`, no leading `-`) |
 | **application_type** | Required; **must** be one of the enum values `django \| flask \| node \| react`; arbitrary strings are rejected with `400` — this is a closed set because the Build Service's build strategy selection depends on it |

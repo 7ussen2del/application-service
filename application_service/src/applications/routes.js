@@ -3,6 +3,7 @@ import {
   applicationIdSchema,
   createApplicationSchema,
   emptyBuildSchema,
+  envVarsSchema,
   paginationSchema,
   updateApplicationSchema,
 } from "./validation.js";
@@ -24,6 +25,7 @@ function page(data, { limit, offset }, path) {
 
 export function applicationRoutes({
   applications,
+  envVars,
   builds,
   authenticate,
   limitBuilds,
@@ -61,6 +63,17 @@ export function applicationRoutes({
     const id = applicationIdSchema.parse(request.params.id);
     await applications.remove(id, request.auth.userId);
     response.status(204).end();
+  });
+
+  router.get("/:id/env/", async (request, response) => {
+    const id = applicationIdSchema.parse(request.params.id);
+    response.json(await envVars.getOwned(id, request.auth.userId));
+  });
+
+  router.put("/:id/env/", async (request, response) => {
+    const id = applicationIdSchema.parse(request.params.id);
+    const { vars } = envVarsSchema.parse(request.body);
+    response.json(await envVars.replaceOwned(id, request.auth.userId, vars));
   });
 
   router.post("/:id/build/", limitBuilds, async (request, response) => {

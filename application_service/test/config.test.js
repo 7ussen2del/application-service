@@ -9,12 +9,15 @@ const environment = {
   JWT_ISSUER: "auth-service",
   JWT_AUDIENCE: "infraops",
   BUILD_SERVICE_TOKEN: "test-service-token-with-at-least-32-characters",
+  DEPLOY_SERVICE_TOKEN: "test-deploy-token-with-at-least-32-characters",
 };
 
 test("configuration defaults and inline multiline public keys are explicit", async () => {
   const config = await loadConfig(environment);
   assert.equal(config.jwt.publicKey, "public\nkey");
   assert.equal(config.buildQueue, "build");
+  assert.equal(config.celeryKeyPrefix, "");
+  assert.equal(config.deployServiceToken, environment.DEPLOY_SERVICE_TOKEN);
   assert.equal(config.port, 3000);
   assert.deepEqual(config.corsOrigins, []);
 });
@@ -24,6 +27,8 @@ test("missing keys, short service secrets, and invalid protocol settings fail at
     { JWT_PUBLIC_KEY: undefined },
     { JWT_PUBLIC_KEY_FILE: "also-set.pem" },
     { BUILD_SERVICE_TOKEN: "short" },
+    { DEPLOY_SERVICE_TOKEN: undefined },
+    { DEPLOY_SERVICE_TOKEN: "short" },
     { JWT_ISSUER: "" },
     { JWT_AUDIENCE: "" },
     { DATABASE_URL: "http://localhost/db" },

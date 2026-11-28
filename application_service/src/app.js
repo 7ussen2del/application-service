@@ -4,11 +4,13 @@ import cors from "cors";
 import helmet from "helmet";
 import { createUserAuthentication } from "./auth.js";
 import { HttpError, errorHandler } from "./errors.js";
+import { createEnvVarsService } from "./applications/env-vars.js";
 import { applicationRoutes } from "./applications/routes.js";
 import { createApplicationService } from "./applications/service.js";
 import { createBuildRateLimit } from "./builds/rate-limit.js";
 import { createBuildService } from "./builds/service.js";
 import { buildCallbackRoutes } from "./integrations/build-service/callbacks.js";
+import { deployRoutes } from "./integrations/deploy-service/routes.js";
 
 export async function createApp({
   database,
@@ -39,7 +41,7 @@ export async function createApp({
             ),
           );
       },
-      methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+      methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
       allowedHeaders: ["Authorization", "Content-Type"],
       exposedHeaders: ["X-Request-Id", "Retry-After"],
     }),
@@ -50,7 +52,7 @@ export async function createApp({
       Number(request.get("content-length")) > 0;
     if (
       hasBody &&
-      ["POST", "PATCH"].includes(request.method) &&
+      ["POST", "PUT", "PATCH"].includes(request.method) &&
       !request.is("application/json")
     ) {
       throw new HttpError(
@@ -80,6 +82,7 @@ export async function createApp({
   });
 
   const applications = createApplicationService(database);
+  const envVars = createEnvVarsService(database, applications);
   const builds = createBuildService({
     database,
     applications,
@@ -93,11 +96,21 @@ export async function createApp({
   });
   app.use(
     "/applications",
-    applicationRoutes({ applications, builds, authenticate, limitBuilds }),
+    applicationRoutes({
+      applications,
+      envVars,
+      builds,
+      authenticate,
+      limitBuilds,
+    }),
   );
   app.use(
     "/internal/builds",
     buildCallbackRoutes(builds, config.buildServiceToken),
+  );
+  app.use(
+    "/internal/applications",
+    deployRoutes(envVars, config.deployServiceToken),
   );
 
   app.use(() => {

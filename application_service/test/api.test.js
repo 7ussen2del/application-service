@@ -117,13 +117,15 @@ test("owner identity and unknown fields cannot be supplied by the client", async
   );
 });
 
-test("GET, PATCH, DELETE, build trigger, and history all enforce ownership", async () => {
+test("application, env var, and build endpoints all enforce ownership", async () => {
   const app = await createApplication();
   const foreignToken = await tokenFor(99);
   for (const [method, suffix, body] of [
     ["get", "", undefined],
     ["patch", "", { name: "stolen-app" }],
     ["delete", "", undefined],
+    ["get", "env/", undefined],
+    ["put", "env/", { vars: { KEY: "stolen" } }],
     ["post", "build/", {}],
     ["get", "builds/", undefined],
   ]) {
@@ -224,8 +226,107 @@ test("updates preserve unspecified fields and never execute or invent commands",
   assert.equal(harness.publisher.calls.length, 0);
 });
 
+test("owners can replace, read, and clear all environment variables", async () => {
+  const app = await createApplication();
+  const path = `/applications/${app.id}/env/`;
+  assert.deepEqual((await user("get", path).expect(200)).body, { vars: {} });
+
+  const vars = { KEY: ' value with "quotes" and\na newline ', OLD: "remove" };
+  const saved = await user("put", path).send({ vars }).expect(200);
+  assert.deepEqual(saved.body, { vars });
+  assert.deepEqual((await user("get", path).expect(200)).body, { vars });
+
+  const replacement = { KEY: "changed", _EMPTY: "", ["__proto__"]: "literal" };
+  assert.deepEqual(
+    (await user("put", path).send({ vars: replacement }).expect(200)).body,
+    { vars: replacement },
+  );
+  assert.deepEqual((await user("get", path).expect(200)).body, {
+    vars: replacement,
+  });
+  assert.deepEqual(
+    (await user("put", path).send({ vars: {} }).expect(200)).body,
+    { vars: {} },
+  );
+  assert.deepEqual((await user("get", path).expect(200)).body, { vars: {} });
+});
+
+test("invalid env var replacements leave the existing set unchanged", async () => {
+  const app = await createApplication();
+  const path = `/applications/${app.id}/env/`;
+  const vars = { KEEP: "unchanged" };
+  await user("put", path).send({ vars }).expect(200);
+  for (const key of ["BAD-KEY", "PORT", "KUBERNETES_SERVICE_HOST"]) {
+    const rejected = await user("put", path)
+      .send({ vars: { [key]: "value" } })
+      .expect(400);
+    assert.equal(rejected.body.error.code, "validation_error");
+  }
+  assert.deepEqual((await user("get", path).expect(200)).body, { vars });
+});
+
+test("a rolled-back env var replacement leaves both removed and updated keys intact", async () => {
+  const app = await createApplication();
+  const path = `/applications/${app.id}/env/`;
+  const vars = { OLD: "original", KEEP: "before" };
+  await user("put", path).send({ vars }).expect(200);
+
+  const originalTransaction = database.transaction;
+  database.transaction = (work) =>
+    originalTransaction.call(database, async (client) => {
+      await work(client);
+      throw new Error("Simulated failure before commit");
+    });
+  try {
+    await user("put", path)
+      .send({ vars: { KEEP: "after" } })
+      .expect(500);
+  } finally {
+    database.transaction = originalTransaction;
+  }
+  assert.deepEqual((await user("get", path).expect(200)).body, { vars });
+});
+
+test("only the Deploy token can read a deployment's env vars and application identity", async () => {
+  const app = await createApplication({}, await tokenFor(99));
+  const publicPath = `/applications/${app.id}/env/`;
+  const path = `/internal${publicPath}`;
+  const { buildServiceToken, deployServiceToken } = harness.config;
+  const vars = { FEATURE_FLAG: "on" };
+  await user("put", publicPath, await tokenFor(99))
+    .send({ vars })
+    .expect(200);
+  const response = await user("get", path, deployServiceToken).expect(200);
+  assert.deepEqual(response.body, {
+    application_id: app.id,
+    owner_id: 99,
+    vars,
+  });
+  assert.equal(response.headers["cache-control"], "no-store");
+
+  await request(harness.app).get(path).expect(401);
+  for (const wrongToken of [buildServiceToken, token]) {
+    const denied = await user("get", path, wrongToken).expect(401);
+    assert.equal(denied.body.error.code, "invalid_service_token");
+    assert.equal(
+      denied.body.error.message,
+      "A valid service token is required.",
+    );
+  }
+  await user("get", publicPath, deployServiceToken).expect(401);
+  const missing = await user(
+    "get",
+    `/internal/applications/${app.id + 1}/env/`,
+    deployServiceToken,
+  ).expect(404);
+  assert.equal(missing.body.error.code, "application_not_found");
+});
+
 test("a complete, immutable configuration snapshot is published only after commit", async () => {
   const app = await createApplication({ run_command: "node server.js" });
+  await user("put", `/applications/${app.id}/env/`)
+    .send({ vars: { APP_SECRET: "not-for-builds" } })
+    .expect(200);
   harness.publisher.behavior = async (payload) => {
     const stored = await database.query(
       "SELECT request_id FROM build_references WHERE request_id = $1",
@@ -309,12 +410,21 @@ test("QUEUED and BUILDING both block overlapping requests", async () => {
       started_at: result.started_at,
     },
     "started",
+  ).expect(200);
+  assert.equal(
+    (await user("get", `/applications/${app.id}/`)).body.latest_build_status,
+    "BUILDING",
   );
   assert.equal(
     (await user("post", `/applications/${app.id}/build/`).send({})).status,
     409,
   );
   assert.equal(harness.publisher.calls.length, 1);
+  await callback(first.request_id, result).expect(200);
+  assert.equal(
+    (await user("get", `/applications/${app.id}/`)).body.latest_build_status,
+    "READY",
+  );
 });
 
 test("the database independently prevents two active references", async () => {
@@ -404,6 +514,9 @@ test("callbacks require the service secret, not a user JWT", async () => {
     (await user("post", path).send(successfulResult(app.id))).status,
     401,
   );
+  await user("post", path, harness.config.deployServiceToken)
+    .send(successfulResult(app.id))
+    .expect(401);
   assert.equal(
     (await callback(randomUUID(), successfulResult(app.id))).status,
     404,
@@ -484,6 +597,10 @@ test("failed builds are recorded and a new explicit build can then be requested"
     (await callback(first.request_id, failed)).body.status,
     "FAILED",
   );
+  assert.equal(
+    (await user("get", `/applications/${app.id}/`)).body.latest_build_status,
+    "FAILED",
+  );
   const second = await trigger(app);
   const history = await user("get", `/applications/${app.id}/builds/?limit=1`);
   assert.equal(history.body.count, 2);
@@ -491,13 +608,20 @@ test("failed builds are recorded and a new explicit build can then be requested"
   assert.ok(history.body.next);
 });
 
-test("delete removes only local application metadata and reference history", async () => {
+test("deleting an application removes its env vars and build history", async () => {
   const app = await createApplication();
   const build = await trigger(app);
+  await user("put", `/applications/${app.id}/env/`)
+    .send({ vars: { KEY: "to-delete" } })
+    .expect(200);
   assert.equal((await user("delete", `/applications/${app.id}/`)).status, 204);
   assert.equal((await user("get", `/applications/${app.id}/`)).status, 404);
   assert.equal(
     (await database.query("SELECT * FROM build_references")).rows.length,
+    0,
+  );
+  assert.equal(
+    (await database.query("SELECT * FROM application_env_vars")).rows.length,
     0,
   );
   assert.equal(
@@ -559,6 +683,21 @@ test("health, media-type errors, malformed JSON, and CORS have explicit behavior
     allowed.headers["access-control-allow-origin"],
     "http://localhost:5173",
   );
+  const envPath = "/applications/1/env/";
+  const preflight = await request(harness.app)
+    .options(envPath)
+    .set("Origin", "http://localhost:5173")
+    .set("Access-Control-Request-Method", "PUT")
+    .expect(204);
+  assert.ok(
+    preflight.headers["access-control-allow-methods"]
+      .split(",")
+      .includes("PUT"),
+  );
+  await user("put", envPath)
+    .set("Content-Type", "text/plain")
+    .send("hi")
+    .expect(415);
   assert.equal(
     (
       await user("get", "/applications/").set(
@@ -595,12 +734,12 @@ test("database outages do not break liveness or leak connection details", async 
 
 test("migrations are repeatable and do not create an Auth Service user table", async () => {
   await migrate(database);
-  assert.equal(
-    Number(
-      (await database.query("SELECT COUNT(*) FROM schema_migrations")).rows[0]
-        .count,
-    ),
-    1,
+  const applied = await database.query(
+    "SELECT name FROM schema_migrations ORDER BY name",
+  );
+  assert.deepEqual(
+    applied.rows.map(({ name }) => name),
+    ["001_initial.sql", "002_application_env_vars.sql"],
   );
   assert.equal(
     (
