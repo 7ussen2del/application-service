@@ -1,7 +1,7 @@
-name: infraops-application
+
 
 services:
-  application-db:
+  postgres-app:
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-application_service}
@@ -17,42 +17,23 @@ services:
       timeout: 3s
       retries: 10
 
-  broker:
-    image: redis:7.4-alpine
-    command:
-      [
-        "redis-server",
-        "--appendonly",
-        "yes",
-        "--maxmemory-policy",
-        "noeviction",
-      ]
-    ports:
-      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
-    volumes:
-      - broker-data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-
-  migrate:
+  migrate-app:
     build: .
     command: ["node", "scripts/migrate.js"]
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-application_service}:${POSTGRES_PASSWORD}@application-db:5432/${POSTGRES_DB:-application_service}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-application_service}:${POSTGRES_PASSWORD}@postgres-app:5432/${POSTGRES_DB:-application_service}
     depends_on:
-      application-db:
+      postgres-app:
         condition: service_healthy
 
-  application-service:
+  application-svc:
     build: .
+    image: 3omar0/devyopsy-app:latest
     env_file: .env
     environment:
       PORT: 3000
-      DATABASE_URL: postgresql://${POSTGRES_USER:-application_service}:${POSTGRES_PASSWORD}@application-db:5432/${POSTGRES_DB:-application_service}
-      REDIS_URL: ${COMPOSE_REDIS_URL:-redis://broker:6379/0}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-application_service}:${POSTGRES_PASSWORD}@postgres-app:5432/${POSTGRES_DB:-application_service}
+      REDIS_URL: ${COMPOSE_REDIS_URL:-redis://redis:6379/0}
       JWT_PUBLIC_KEY_FILE: /run/secrets/auth-public.pem
     secrets:
       - source: auth-public-key
@@ -60,9 +41,9 @@ services:
     ports:
       - "127.0.0.1:${PORT:-3000}:3000"
     depends_on:
-      migrate:
+      migrate-app:
         condition: service_completed_successfully
-      broker:
+      redis:
         condition: service_healthy
     healthcheck:
       test:
@@ -82,6 +63,6 @@ volumes:
   application-data:
   broker-data:
 
-networks:
-  default:
-    name: infraops
+# networks:
+#   default:
+#     name: infraops
