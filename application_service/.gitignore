@@ -7,3 +7,4 @@ coverage/
 *.pem
 __pycache__/
 .venv/
+*.pem
