@@ -32,6 +32,7 @@ jobs:
       - name: Unit Tests
         run: npm test --if-present
   run-ci:
+    needs: lint-and-test
     uses: 7ussen2del/GitOps-Deploy/.github/workflows/ci-template.yml@main
     with:
       service_name: "application-service"
