@@ -2,11 +2,7 @@ name: Application Service CI
 
 on:
   push:
-    branches: [ main ]
-  pull_request:
-    branches: [ main ]
-  workflow_dispatch:
-
+    branches: [ develop, main ]
 jobs:
   lint-and-test:
     runs-on: ubuntu-latest
